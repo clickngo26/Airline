@@ -1,0 +1,88 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isAdmin() {
+      return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    // Only people the admin has added (or the admin) count as staff.
+    // A stranger who creates an account without being added gets nothing.
+    function isStaff() {
+      return isAdmin() || (signedIn() && exists(/databases/$(database)/documents/staff/$(request.auth.uid)));
+    }
+
+    // Admins: set up by hand in the Firebase console, never from the app
+    match /admins/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // Staff list: each person can read their own record; only admins manage the list
+    match /staff/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Private notes and private files: only that person (not even admins)
+    match /staffNotes/{uid}/{document=**} {
+      allow read, write: if signedIn() && request.auth.uid == uid && isStaff();
+    }
+
+    // Team notepad: all staff read; post as yourself; delete your own (admins can delete any)
+    match /teamNotes/{id} {
+      allow read: if isStaff();
+      allow create: if isStaff()
+                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.text is string
+                    && request.resource.data.text.size() <= 1000
+                    && request.resource.data.attachments is list
+                    && request.resource.data.attachments.size() <= 5
+                    && (request.resource.data.text.size() > 0 || request.resource.data.attachments.size() > 0);
+      allow delete: if isStaff() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow update: if false;
+    }
+
+    // Team files (stored in small pieces): all staff read; upload as yourself; delete your own (admins any)
+    match /teamFiles/{fileId} {
+      allow read: if isStaff();
+      allow create: if isStaff()
+                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.size <= 3145728
+                    && request.resource.data.chunks <= 8;
+      allow delete: if isStaff() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow update: if false;
+
+      match /chunks/{n} {
+        allow read: if isStaff();
+        allow create: if isStaff()
+                      && get(/databases/$(database)/documents/teamFiles/$(fileId)).data.uid == request.auth.uid;
+        allow delete: if isStaff()
+                      && (get(/databases/$(database)/documents/teamFiles/$(fileId)).data.uid == request.auth.uid || isAdmin());
+        allow update: if false;
+      }
+    }
+
+    // Group chat: only admin-added staff (and the admin); send as yourself; delete your own (admins any)
+    match /chat/{id} {
+      allow read: if isStaff();
+      allow create: if isStaff()
+                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.text is string
+                    && request.resource.data.text.size() > 0
+                    && request.resource.data.text.size() <= 500;
+      allow delete: if isStaff() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow update: if false;
+    }
+
+    // Airline list (contacts, no-show rules, name formats): all staff read; only the admin changes it
+    match /airlines/{id} {
+      allow read: if isStaff();
+      allow write: if isAdmin();
+    }
+    match /nameFormats/{id} {
+      allow read: if isStaff();
+      allow write: if isAdmin();
+    }
+  }
+}
